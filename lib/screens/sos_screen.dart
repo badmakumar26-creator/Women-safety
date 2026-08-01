@@ -1,0 +1,204 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:flutter_phone_direct_caller/flutter_phone_direct_caller.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import '../models/models.dart';
+import '../utils/app_state.dart';
+import '../utils/location_helper.dart';
+import '../utils/alert_helper.dart';
+
+class SosScreen extends StatefulWidget {
+  const SosScreen({super.key});
+
+  @override
+  State<SosScreen> createState() => _SosScreenState();
+}
+
+class _SosScreenState extends State<SosScreen> {
+  bool _sending = false;
+  String? _statusMessage;
+  Position? _lastPosition;
+
+  Future<void> _triggerSos() async {
+    final appState = context.read<AppState>();
+
+    if (appState.contacts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Add at least one emergency contact first.'),
+      ));
+      Navigator.pushNamed(context, '/contacts');
+      return;
+    }
+
+    setState(() {
+      _sending = true;
+      _statusMessage = 'Initiating emergency call...';
+    });
+
+    // 👇 1. FIRST WORK: 1ST CONTACT-KU CALL POGUM
+    try {
+      var status = await Permission.phone.status;
+      if (!status.isGranted) {
+        status = await Permission.phone.request();
+      }
+
+      if (status.isGranted) {
+        // List-la irukura 1st aaloda number-a eduthu call pandrom
+        final rawNumber = appState.contacts.first.phone;
+        String cleanNumber = rawNumber.replaceAll(RegExp(r'[^\d+]'), '');
+
+        // Auto +91 add pandra logic
+        if (cleanNumber.length == 10 && !cleanNumber.startsWith('+')) {
+          cleanNumber = '+91$cleanNumber';
+        } else if (cleanNumber.length == 12 && cleanNumber.startsWith('91')) {
+          cleanNumber = '+$cleanNumber';
+        } else if (cleanNumber.length == 11 && cleanNumber.startsWith('0')) {
+          cleanNumber = '+91${cleanNumber.substring(1)}';
+        }
+
+        // Direct ah 1st person ku mattum call pandrom
+        await FlutterPhoneDirectCaller.callNumber(cleanNumber);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Call Permission Denied! Cannot make direct call.'),
+        ));
+      }
+    } catch (e) {
+      print('Call failed: $e');
+    }
+    // 👆 CALL PANDRA VELAI MUDINJATHU
+
+    // 👇 2. SECOND WORK: MITHI IRUKURA CONTACTS-KU "HELP ME" SMS POGUM
+    try {
+      setState(() => _statusMessage = 'Getting your live location...');
+
+      final position = await LocationHelper.getCurrentLocation();
+      _lastPosition = position;
+
+      // "Help me" nu explicit ah theliva thevaiyana message
+      final String userName = appState.currentUser?.name ?? 'I am';
+      final message = "HELP ME! $userName in an emergency. Please track my live location here: https://maps.google.com/?q=${position.latitude},${position.longitude}";
+
+      setState(() => _statusMessage = 'Sending "Help Me" alert to others...');
+
+      // 👇 SMS yaaruku anupanum nu pirikirom
+      List<EmergencyContact> smsContacts = appState.contacts;
+      if (appState.contacts.length > 1) {
+        // List-la 1-ku mela contact iruntha, 1st aala vittutu mithi irukura ellarukum anuppum
+        smsContacts = appState.contacts.sublist(1);
+      }
+
+      // Background SMS anuprom
+      final sentSilently = await AlertHelper.sendViaTelephony(smsContacts, message);
+      if (!sentSilently) {
+        await AlertHelper.sendViaSmsApp(smsContacts, message);
+      }
+
+      appState.logSos(SosAlertLog(
+        userName: appState.currentUser?.name ?? 'Unknown',
+        time: DateTime.now(),
+        latitude: position.latitude,
+        longitude: position.longitude,
+      ));
+
+      setState(() => _statusMessage =
+      '✅ Call initiated & "Help Me" SMS sent to remaining contact(s).');
+
+    } catch (e) {
+      setState(() => _statusMessage = 'Call started, but SMS error: ${e.toString()}');
+    } finally {
+      setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Emergency SOS')),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const SizedBox(height: 12),
+              const Text(
+                'Press the button below in an emergency.\n'
+                    'It will instantly CALL your 1st contact and send a "HELP ME" SMS '
+                    'with your live location to all other saved contacts.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 15),
+              ),
+              const SizedBox(height: 40),
+              GestureDetector(
+                onTap: _sending ? null : _triggerSos,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  height: 190,
+                  width: 190,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _sending ? Colors.grey : Colors.red,
+                    boxShadow: [
+                      BoxShadow(
+                        color: (_sending ? Colors.grey : Colors.red)
+                            .withOpacity(0.4),
+                        blurRadius: 20,
+                        spreadRadius: 6,
+                      ),
+                    ],
+                  ),
+                  child: Center(
+                    child: _sending
+                        ? const CircularProgressIndicator(color: Colors.white)
+                        : const Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.warning_amber_rounded,
+                            color: Colors.white, size: 46),
+                        SizedBox(height: 6),
+                        Text('SOS',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 28,
+                                fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 30),
+              if (_statusMessage != null)
+                Card(
+                  color: Colors.pink[50],
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Text(_statusMessage!, textAlign: TextAlign.center),
+                  ),
+                ),
+              const SizedBox(height: 16),
+              if (_lastPosition != null)
+                TextButton.icon(
+                  onPressed: () async {
+                    if (await Permission.phone.request().isGranted) {
+                      FlutterPhoneDirectCaller.callNumber('100');
+                    }
+                  },
+                  icon: const Icon(Icons.call, color: Colors.red),
+                  label: const Text('Also call Police (100)',
+                      style: TextStyle(color: Colors.red)),
+                ),
+              const Spacer(),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.pushNamed(context, '/contacts'),
+                icon: const Icon(Icons.contacts),
+                label: const Text('Manage Emergency Contacts'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

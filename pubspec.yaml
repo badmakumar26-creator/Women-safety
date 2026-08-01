@@ -1,0 +1,44 @@
+name: women_safety_app
+description: Women Safety Route and Emergency Alert System
+
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.6
+
+  # Maps & Location
+  google_maps_flutter: ^2.6.0
+  geolocator: ^11.0.0
+  geocoding: ^3.0.0
+
+  # Storage (local DB for offline demo / SQLite alternative)
+  shared_preferences: ^2.2.2
+
+  # Networking
+  http: ^1.6.0
+
+  # Communication (SMS / Call / WhatsApp share)
+  url_launcher: ^6.2.5
+  telephony: ^0.2.0
+
+  # UI helpers
+  google_fonts: ^6.2.0
+  provider: ^6.1.2
+  intl: ^0.19.0
+  flutter_phone_direct_caller: ^2.2.1
+  permission_handler: ^12.0.3
+  intl_phone_field: ^3.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
