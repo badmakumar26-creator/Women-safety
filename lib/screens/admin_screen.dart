@@ -36,7 +36,9 @@ class _AdminScreenState extends State<AdminScreen> {
         appBar: AppBar(
           title: const Text('Admin Dashboard'),
           bottom: const TabBar(
-            indicatorColor: Colors.white,
+            indicatorColor: Color(0xFFD81B60),
+            labelColor: Color(0xFFD81B60),
+            unselectedLabelColor: Colors.grey,
             tabs: [
               Tab(text: 'Registered Users', icon: Icon(Icons.people)),
               Tab(text: 'SOS Alerts', icon: Icon(Icons.warning_amber)),

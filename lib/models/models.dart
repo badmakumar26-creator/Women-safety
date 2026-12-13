@@ -81,6 +81,7 @@ class EmergencyPlace {
   final double latitude;
   final double longitude;
   final double distanceKm;
+  final String? phone;
 
   EmergencyPlace({
     required this.name,
@@ -88,5 +89,6 @@ class EmergencyPlace {
     required this.latitude,
     required this.longitude,
     required this.distanceKm,
+    this.phone,
   });
 }

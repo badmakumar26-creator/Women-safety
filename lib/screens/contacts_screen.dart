@@ -4,6 +4,7 @@ import 'package:intl_phone_field/intl_phone_field.dart'; // 👇 PUDHU IMPORT FL
 
 import '../models/models.dart';
 import '../utils/app_state.dart';
+import '../utils/app_theme.dart';
 
 class ContactsScreen extends StatelessWidget {
   const ContactsScreen({super.key});
@@ -134,7 +135,7 @@ class ContactsScreen extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Icon(Icons.contacts_outlined,
-                  size: 64, color: Colors.grey),
+                  size: 72, color: AppColors.primary),
               const SizedBox(height: 12),
               const Text(
                 'No emergency contacts yet.\nAdd trusted family or friends '
@@ -146,7 +147,7 @@ class ContactsScreen extends StatelessWidget {
         ),
       )
           : ListView.separated(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
         itemCount: contacts.length,
         separatorBuilder: (_, __) => const SizedBox(height: 10),
         itemBuilder: (ctx, i) {
@@ -159,7 +160,32 @@ class ContactsScreen extends StatelessWidget {
                     ? c.name[0].toUpperCase()
                     : '?'),
               ),
-              title: Text(c.name),
+              title: Row(
+                children: [
+                  Flexible(
+                    child: Text(c.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                  if (i == 0) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: AppColors.primaryLight,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Text('Auto-call',
+                          style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.primaryDark)),
+                    ),
+                  ],
+                ],
+              ),
               subtitle: Text('${c.relation} • ${c.phone}'),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -180,9 +206,12 @@ class ContactsScreen extends StatelessWidget {
           );
         },
       ),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: AppColors.primary,
+        foregroundColor: Colors.white,
         onPressed: () => _showContactForm(context),
-        child: const Icon(Icons.add),
+        icon: const Icon(Icons.person_add_alt_1),
+        label: const Text('Add Contact'),
       ),
     );
   }

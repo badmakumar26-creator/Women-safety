@@ -8,6 +8,7 @@ import '../models/models.dart';
 import '../utils/app_state.dart';
 import '../utils/location_helper.dart';
 import '../utils/alert_helper.dart';
+import '../utils/app_theme.dart';
 
 class SosScreen extends StatefulWidget {
   const SosScreen({super.key});
@@ -16,7 +17,18 @@ class SosScreen extends StatefulWidget {
   State<SosScreen> createState() => _SosScreenState();
 }
 
-class _SosScreenState extends State<SosScreen> {
+class _SosScreenState extends State<SosScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 2200))
+    ..repeat();
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
   bool _sending = false;
   String? _statusMessage;
   Position? _lastPosition;
@@ -113,87 +125,144 @@ class _SosScreenState extends State<SosScreen> {
     }
   }
 
+  Widget _ring(double phase) {
+    return AnimatedBuilder(
+      animation: _pulse,
+      builder: (_, __) {
+        final t = (_pulse.value + phase) % 1.0;
+        final size = 190 + 100 * t;
+        return Opacity(
+          opacity: (1 - t) * 0.35,
+          child: Container(
+            width: size,
+            height: size,
+            decoration: const BoxDecoration(
+                shape: BoxShape.circle, color: AppColors.danger),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Emergency SOS')),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
           child: Column(
             children: [
-              const SizedBox(height: 12),
-              const Text(
-                'Press the button below in an emergency.\n'
-                    'It will instantly CALL your 1st contact and send a "HELP ME" SMS '
-                    'with your live location to all other saved contacts.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 15),
-              ),
-              const SizedBox(height: 40),
-              GestureDetector(
-                onTap: _sending ? null : _triggerSos,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 300),
-                  height: 190,
-                  width: 190,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: _sending ? Colors.grey : Colors.red,
-                    boxShadow: [
-                      BoxShadow(
-                        color: (_sending ? Colors.grey : Colors.red)
-                            .withOpacity(0.4),
-                        blurRadius: 20,
-                        spreadRadius: 6,
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: Colors.grey.shade200),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.info_outline, color: AppColors.primary),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Tap SOS in an emergency. We will CALL your 1st contact and send a "HELP ME" SMS with your live location to your other contacts.',
+                        style: TextStyle(
+                            fontSize: 13.5, color: AppColors.muted, height: 1.35),
                       ),
-                    ],
-                  ),
-                  child: Center(
-                    child: _sending
-                        ? const CircularProgressIndicator(color: Colors.white)
-                        : const Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.warning_amber_rounded,
-                            color: Colors.white, size: 46),
-                        SizedBox(height: 6),
-                        Text('SOS',
-                            style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 28,
-                                fontWeight: FontWeight.bold)),
-                      ],
                     ),
-                  ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 30),
-              if (_statusMessage != null)
-                Card(
-                  color: Colors.pink[50],
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Text(_statusMessage!, textAlign: TextAlign.center),
-                  ),
+              const SizedBox(height: 28),
+              SizedBox(
+                width: 300,
+                height: 300,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (!_sending) ...[_ring(0.0), _ring(0.5)],
+                    GestureDetector(
+                      onTap: _sending ? null : _triggerSos,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 300),
+                        height: 190,
+                        width: 190,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient:
+                              _sending ? null : AppColors.dangerGradient,
+                          color: _sending ? Colors.grey : null,
+                          boxShadow: [
+                            BoxShadow(
+                              color: (_sending ? Colors.grey : AppColors.danger)
+                                  .withOpacity(0.45),
+                              blurRadius: 24,
+                              spreadRadius: 4,
+                            ),
+                          ],
+                        ),
+                        child: Center(
+                          child: _sending
+                              ? const CircularProgressIndicator(
+                                  color: Colors.white)
+                              : const Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.warning_amber_rounded,
+                                        color: Colors.white, size: 48),
+                                    SizedBox(height: 4),
+                                    Text('SOS',
+                                        style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 32,
+                                            fontWeight: FontWeight.w900,
+                                            letterSpacing: 2)),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              const SizedBox(height: 16),
-              if (_lastPosition != null)
-                TextButton.icon(
+              ),
+              if (_statusMessage != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.primaryLight,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Text(_statusMessage!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AppColors.primaryDark)),
+                ),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.danger,
+                    side: const BorderSide(color: AppColors.danger, width: 1.4),
+                  ),
                   onPressed: () async {
                     if (await Permission.phone.request().isGranted) {
                       FlutterPhoneDirectCaller.callNumber('100');
                     }
                   },
-                  icon: const Icon(Icons.call, color: Colors.red),
-                  label: const Text('Also call Police (100)',
-                      style: TextStyle(color: Colors.red)),
+                  icon: const Icon(Icons.call),
+                  label: const Text('Call Police (100)'),
                 ),
-              const Spacer(),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.pushNamed(context, '/contacts'),
-                icon: const Icon(Icons.contacts),
-                label: const Text('Manage Emergency Contacts'),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.pushNamed(context, '/contacts'),
+                  icon: const Icon(Icons.contacts),
+                  label: const Text('Manage Emergency Contacts'),
+                ),
               ),
             ],
           ),

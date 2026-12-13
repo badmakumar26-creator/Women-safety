@@ -1,8 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:geocoding/geocoding.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/models.dart';
+import '../utils/app_theme.dart';
 import '../utils/location_helper.dart';
+import '../utils/map_service.dart';
 
 class SafeRouteScreen extends StatefulWidget {
   const SafeRouteScreen({super.key});
@@ -12,329 +18,676 @@ class SafeRouteScreen extends StatefulWidget {
 }
 
 class _SafeRouteScreenState extends State<SafeRouteScreen> {
-  final _sourceCtrl = TextEditingController();
-  final _destCtrl = TextEditingController();
+  static const _myLocationText = 'Your current location';
+
+  final _srcCtrl = TextEditingController();
+  final _dstCtrl = TextEditingController();
+  final _srcFocus = FocusNode();
+  final _dstFocus = FocusNode();
+  final MapController _map = MapController();
+  bool _mapReady = false;
+
+  LatLng? _src, _dst, _me;
+
+  // autocomplete
+  Timer? _debounce;
+  bool _activeIsSource = false;
+  bool _searching = false;
+  bool _noResults = false;
+  List<PlaceSuggestion> _suggestions = [];
+
+  // routes
   bool _loading = false;
   String? _error;
-  List<_RouteOption> _routes = [];
+  List<RouteResult> _routes = [];
+  int _selected = 0;
 
-  Future<void> _findRoutes() async {
-    if (_destCtrl.text.trim().isEmpty) {
-      setState(() => _error = 'Please enter a destination');
+  @override
+  void initState() {
+    super.initState();
+    _loadMe();
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _srcCtrl.dispose();
+    _dstCtrl.dispose();
+    _srcFocus.dispose();
+    _dstFocus.dispose();
+    super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Current location
+  // ---------------------------------------------------------------------------
+  Future<void> _loadMe() async {
+    try {
+      final p = await LocationHelper.getCurrentLocation();
+      if (!mounted) return;
+      _me = LatLng(p.latitude, p.longitude);
+      if (_src == null && _srcCtrl.text.isEmpty) {
+        _src = _me;
+        _srcCtrl.text = _myLocationText;
+      }
+      setState(() {});
+      _moveMap(_me!, 14.5);
+    } catch (_) {
+      // user can still type a starting point
+    }
+  }
+
+  void _useMyLocation() {
+    if (_me == null) {
+      _loadMe();
+      return;
+    }
+    _srcCtrl.text = _myLocationText;
+    _src = _me;
+    _clearSuggestions();
+    FocusScope.of(context).unfocus();
+    setState(() {});
+    if (_dst != null) _findRoutes();
+  }
+
+  void _moveMap(LatLng p, double zoom) {
+    if (!_mapReady) return;
+    try {
+      _map.move(p, zoom);
+    } catch (_) {}
+  }
+
+  void _fitSelected() {
+    if (!_mapReady || _routes.isEmpty) return;
+    try {
+      _map.fitCamera(CameraFit.bounds(
+        bounds: LatLngBounds.fromPoints(_routes[_selected].points),
+        padding: const EdgeInsets.all(44),
+      ));
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // Autocomplete
+  // ---------------------------------------------------------------------------
+  void _clearSuggestions() {
+    _debounce?.cancel();
+    _suggestions = [];
+    _searching = false;
+    _noResults = false;
+  }
+
+  void _onChanged(String value, bool isSource) {
+    _activeIsSource = isSource;
+    if (isSource) {
+      _src = null;
+    } else {
+      _dst = null;
+    }
+    _debounce?.cancel();
+
+    final q = value.trim();
+    if (q.length < 3) {
+      setState(() {
+        _suggestions = [];
+        _searching = false;
+        _noResults = false;
+      });
       return;
     }
 
     setState(() {
-      _loading = true;
-      _error = null;
-      _routes = [];
+      _searching = true;
+      _noResults = false;
     });
 
-    try {
-      double srcLat, srcLng;
-      final sourceText = _sourceCtrl.text.trim();
+    _debounce = Timer(const Duration(milliseconds: 450), () async {
+      final results = await MapService.searchPlaces(q, near: _me);
+      if (!mounted) return;
+      final currentText = (isSource ? _srcCtrl : _dstCtrl).text.trim();
+      if (_activeIsSource != isSource || currentText != q) return; // stale
+      setState(() {
+        _suggestions = results;
+        _searching = false;
+        _noResults = results.isEmpty;
+      });
+    });
+  }
 
-      if (sourceText.isEmpty || sourceText.toLowerCase() == 'current location') {
-        final pos = await LocationHelper.getCurrentLocation();
-        srcLat = pos.latitude;
-        srcLng = pos.longitude;
-      } else {
-        final locations = await locationFromAddress(sourceText);
-        srcLat = locations.first.latitude;
-        srcLng = locations.first.longitude;
-      }
+  void _pick(PlaceSuggestion s) {
+    if (_activeIsSource) {
+      _srcCtrl.text = s.title;
+      _src = s.point;
+    } else {
+      _dstCtrl.text = s.title;
+      _dst = s.point;
+    }
+    _clearSuggestions();
+    setState(() {});
 
-      final destLocations = await locationFromAddress(_destCtrl.text.trim());
-      final destLat = destLocations.first.latitude;
-      final destLng = destLocations.first.longitude;
-
-      setState(() => _routes = _computeRoutes(srcLat, srcLng, destLat, destLng));
-    } catch (e) {
-      setState(() => _error =
-      'Could not find that location. Try a more specific address.');
-    } finally {
-      setState(() => _loading = false);
+    if (_src != null && _dst != null) {
+      FocusScope.of(context).unfocus();
+      _findRoutes();
+    } else if (_dst == null) {
+      _dstFocus.requestFocus();
+    } else {
+      _srcFocus.requestFocus();
     }
   }
 
-  List<_RouteOption> _computeRoutes(
-      double srcLat, double srcLng, double destLat, double destLng) {
-    final distanceKm =
-    LocationHelper.distanceInKm(srcLat, srcLng, destLat, destLng);
-    return [
-      _RouteOption(
-        name: 'Recommended Safe Route',
-        distanceKm: distanceKm * 1.08,
-        etaMin: (distanceKm * 1.08 * 2.4).round(),
-        safetyScore: 92,
-        notes: 'Well-lit main roads, close to 2 police stations',
-        link: LocationHelper.directionsLink(srcLat, srcLng, destLat, destLng),
-      ),
-      _RouteOption(
-        name: 'Fastest Route',
-        distanceKm: distanceKm,
-        etaMin: (distanceKm * 2.0).round(),
-        safetyScore: 68,
-        notes: 'Shortest path, includes an isolated stretch after 8 PM',
-        link: LocationHelper.directionsLink(srcLat, srcLng, destLat, destLng),
-      ),
-      _RouteOption(
-        name: 'Alternate Route',
-        distanceKm: distanceKm * 1.2,
-        etaMin: (distanceKm * 1.2 * 2.4).round(),
-        safetyScore: 78,
-        notes: 'Moderate lighting, busier commercial area',
-        link: LocationHelper.directionsLink(srcLat, srcLng, destLat, destLng),
-      ),
-    ]..sort((a, b) => b.safetyScore.compareTo(a.safetyScore));
+  void _swap() {
+    final t = _srcCtrl.text;
+    _srcCtrl.text = _dstCtrl.text;
+    _dstCtrl.text = t;
+    final p = _src;
+    _src = _dst;
+    _dst = p;
+    _clearSuggestions();
+    setState(() {});
+    if (_src != null && _dst != null) _findRoutes();
   }
 
-  Color _scoreColor(int score) {
-    if (score >= 85) return Colors.green;
-    if (score >= 70) return Colors.orange;
-    return Colors.red;
+  Future<LatLng?> _resolve(String text) async {
+    final q = text.trim();
+    if (q.isEmpty) return null;
+    final r = await MapService.searchPlaces(q, near: _me);
+    return r.isEmpty ? null : r.first.point;
   }
 
+  // ---------------------------------------------------------------------------
+  // Find routes + safety score
+  // ---------------------------------------------------------------------------
+  Future<void> _findRoutes() async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _loading = true;
+      _error = null;
+      _routes = [];
+      _clearSuggestions();
+    });
+
+    try {
+      if (_src == null) {
+        _src = _srcCtrl.text.trim().isEmpty ? _me : await _resolve(_srcCtrl.text);
+      }
+      _dst ??= await _resolve(_dstCtrl.text);
+
+      if (_src == null) {
+        throw Exception('Could not find the starting point. Pick one from the suggestions.');
+      }
+      if (_dst == null) {
+        throw Exception('Please choose a destination from the suggestions.');
+      }
+
+      final routes = await MapService.getRoutes(_src!, _dst!);
+
+      // Safety scan: police / hospital / pharmacy along the routes
+      List<EmergencyPlace> help = [];
+      bool scanned = true;
+      try {
+        final all = routes.expand((r) => r.points).toList();
+        help = await MapService.fetchAlong(all);
+      } catch (_) {
+        scanned = false;
+      }
+
+      if (scanned) {
+        for (final r in routes) {
+          MapService.scoreRoute(r, help);
+        }
+        routes.sort((a, b) => b.score.compareTo(a.score));
+      } else {
+        routes.sort((a, b) => a.durationMin.compareTo(b.durationMin));
+        for (final r in routes) {
+          r.notes = 'Safety data is unavailable right now. Showing routes by speed.';
+        }
+      }
+
+      // Labels
+      int fastest = 0;
+      for (int i = 0; i < routes.length; i++) {
+        if (routes[i].durationMin < routes[fastest].durationMin) fastest = i;
+      }
+      int alt = 1;
+      for (int i = 0; i < routes.length; i++) {
+        if (scanned && i == 0) {
+          routes[i].label = fastest == 0 ? 'Safest & Fastest' : 'Safest Route';
+        } else if (i == fastest) {
+          routes[i].label = 'Fastest Route';
+        } else {
+          routes[i].label = 'Alternative ${alt++}';
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _routes = routes;
+        _selected = 0;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _fitSelected());
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Color _scoreColor(int s) {
+    if (s >= 80) return AppColors.success;
+    if (s >= 60) return AppColors.warning;
+    return AppColors.danger;
+  }
+
+  Future<void> _navigate(RouteResult r) async {
+    if (_src == null || _dst == null) return;
+    final uri = Uri.parse(LocationHelper.directionsLink(
+        _src!.latitude, _src!.longitude, _dst!.latitude, _dst!.longitude));
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // UI
+  // ---------------------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
+    final showSuggestions = _searching || _suggestions.isNotEmpty || _noResults;
+
     return Scaffold(
       appBar: AppBar(title: const Text('Safe Route Finder')),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.grey.withOpacity(0.1),
-                    blurRadius: 10,
-                    offset: const Offset(0, 5),
+      body: Column(
+        children: [
+          _buildInputCard(),
+          Expanded(
+            child: showSuggestions ? _buildSuggestions() : _buildMapAndResults(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInputCard() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 16),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
+        boxShadow: AppColors.softShadow,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              children: [
+                TextField(
+                  controller: _srcCtrl,
+                  focusNode: _srcFocus,
+                  textInputAction: TextInputAction.next,
+                  onTap: () => _activeIsSource = true,
+                  onChanged: (v) => _onChanged(v, true),
+                  decoration: InputDecoration(
+                    hintText: 'Starting point',
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.trip_origin,
+                        color: AppColors.info, size: 20),
+                    suffixIcon: IconButton(
+                      tooltip: 'Use my current location',
+                      icon: const Icon(Icons.my_location,
+                          color: AppColors.info, size: 20),
+                      onPressed: _useMyLocation,
+                    ),
                   ),
-                ],
-                borderRadius: const BorderRadius.only(
-                  bottomLeft: Radius.circular(24),
-                  bottomRight: Radius.circular(24),
                 ),
-              ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _dstCtrl,
+                  focusNode: _dstFocus,
+                  textInputAction: TextInputAction.search,
+                  onTap: () => _activeIsSource = false,
+                  onChanged: (v) {
+                    _onChanged(v, false);
+                  },
+                  onSubmitted: (_) {
+                    if (_dstCtrl.text.trim().isNotEmpty) _findRoutes();
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'Where do you want to go safely?',
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.location_on,
+                        color: AppColors.primary, size: 22),
+                    suffixIcon: _dstCtrl.text.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.close, size: 20),
+                            onPressed: () {
+                              _dstCtrl.clear();
+                              _dst = null;
+                              _clearSuggestions();
+                              setState(() {
+                                _routes = [];
+                                _error = null;
+                              });
+                            },
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Swap',
+            icon: const Icon(Icons.swap_vert_rounded, color: AppColors.primary),
+            onPressed: _swap,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSuggestions() {
+    return Container(
+      color: Colors.white,
+      child: Column(
+        children: [
+          if (_searching)
+            const LinearProgressIndicator(minHeight: 2, color: AppColors.primary),
+          if (_noResults && !_searching)
+            const Padding(
+              padding: EdgeInsets.all(28),
               child: Column(
                 children: [
-                  TextField(
-                    controller: _sourceCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'From',
-                      hintText: 'Your Current Location',
-                      floatingLabelBehavior: FloatingLabelBehavior.auto,
-                      prefixIcon: const Icon(Icons.my_location, color: Colors.blue),
-                      suffixIcon: _sourceCtrl.text.isNotEmpty
-                          ? IconButton(
-                        icon: const Icon(Icons.clear, size: 20),
-                        onPressed: () => setState(() => _sourceCtrl.clear()),
-                      )
-                          : null,
-                      filled: true,
-                      fillColor: Colors.grey.shade50,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                    onChanged: (val) => setState(() {}),
+                  Icon(Icons.search_off, size: 40, color: AppColors.muted),
+                  SizedBox(height: 8),
+                  Text('No places found. Try a different name.',
+                      style: TextStyle(color: AppColors.muted)),
+                ],
+              ),
+            ),
+          Expanded(
+            child: ListView.separated(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              itemCount: _suggestions.length,
+              separatorBuilder: (_, __) =>
+                  Divider(height: 1, color: Colors.grey.shade200),
+              itemBuilder: (_, i) {
+                final s = _suggestions[i];
+                return ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: AppColors.primaryLight,
+                    child: Icon(Icons.place, color: AppColors.primary),
                   ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _destCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'To',
-                      hintText: 'Where do you want to go safely?',
-                      floatingLabelBehavior: FloatingLabelBehavior.auto,
-                      prefixIcon: const Icon(Icons.location_on, color: Color(0xFFD81B60)),
-                      filled: true,
-                      fillColor: Colors.grey.shade50,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton(
-                      onPressed: _loading ? null : _findRoutes,
-                      style: ElevatedButton.styleFrom(
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: _loading
-                          ? const Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          SizedBox(
-                            width: 20, height: 20,
-                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                          ),
-                          SizedBox(width: 12),
-                          Text('Finding Safest Paths...'),
-                        ],
-                      )
-                          : const Text('Find Safest Route', style: TextStyle(fontSize: 16)),
+                  title: Text(s.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: s.subtitle.isEmpty
+                      ? null
+                      : Text(s.subtitle,
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onTap: () => _pick(s),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMapAndResults() {
+    final hasPanel = _loading || _error != null || _routes.isNotEmpty;
+    return Column(
+      children: [
+        Expanded(flex: 5, child: _buildMap()),
+        if (hasPanel) Expanded(flex: 5, child: _buildPanel()),
+        if (!hasPanel)
+          Container(
+            width: double.infinity,
+            color: Colors.white,
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+            child: SafeArea(
+              top: false,
+              child: Row(
+                children: [
+                  const Icon(Icons.shield_outlined, color: AppColors.primary),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Type a destination - we compare routes and rank them by how close they stay to police stations, hospitals & pharmacies.',
+                      style: TextStyle(color: AppColors.muted, fontSize: 13),
                     ),
                   ),
                 ],
               ),
             ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(_error!, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w500)),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildMap() {
+    final center = _me ?? const LatLng(20.5937, 78.9629);
+    final polylines = <Polyline>[];
+    for (int i = 0; i < _routes.length; i++) {
+      if (i == _selected) continue;
+      polylines.add(Polyline(
+        points: _routes[i].points,
+        strokeWidth: 5,
+        color: Colors.grey.shade500.withOpacity(0.8),
+      ));
+    }
+    if (_routes.isNotEmpty) {
+      polylines.add(Polyline(
+        points: _routes[_selected].points,
+        strokeWidth: 6,
+        color: AppColors.primary,
+        borderStrokeWidth: 2,
+        borderColor: Colors.white,
+      ));
+    }
+
+    final markers = <Marker>[];
+    if (_me != null) {
+      markers.add(Marker(
+        point: _me!,
+        width: 24,
+        height: 24,
+        child: Container(
+          decoration: BoxDecoration(
+            color: AppColors.info,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 3),
+            boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 6)],
+          ),
+        ),
+      ));
+    }
+    if (_routes.isNotEmpty && _dst != null) {
+      markers.add(Marker(
+        point: _dst!,
+        width: 44,
+        height: 44,
+        alignment: Alignment.topCenter,
+        child: const Icon(Icons.location_on, color: AppColors.primary, size: 44),
+      ));
+    }
+
+    return FlutterMap(
+      mapController: _map,
+      options: MapOptions(
+        initialCenter: center,
+        initialZoom: _me != null ? 14.5 : 4,
+        onMapReady: () {
+          _mapReady = true;
+          if (_me != null && _routes.isEmpty) _moveMap(_me!, 14.5);
+        },
+      ),
+      children: [
+        TileLayer(
+          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          userAgentPackageName: 'com.womensafety.app',
+        ),
+        PolylineLayer(polylines: polylines),
+        MarkerLayer(markers: markers),
+      ],
+    );
+  }
+
+  Widget _buildPanel() {
+    return Container(
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        color: AppColors.bg,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        boxShadow: [
+          BoxShadow(color: Colors.black26, blurRadius: 14, offset: Offset(0, -3)),
+        ],
+      ),
+      child: _loading
+          ? const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(color: AppColors.primary),
+                  SizedBox(height: 14),
+                  Text('Finding the safest routes...',
+                      style: TextStyle(color: AppColors.muted)),
+                ],
               ),
-            if (_routes.isNotEmpty)
-              Expanded(
-                child: ListView.separated(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: _routes.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 12),
-                  itemBuilder: (ctx, i) {
-                    final r = _routes[i];
-                    return Card(
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        side: BorderSide(color: Colors.grey.shade200),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    r.name,
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                  ),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: _scoreColor(r.safetyScore).withOpacity(0.1),
-                                    borderRadius: BorderRadius.circular(20),
-                                    // 🔥 Fix for BorderSide error:
-                                    border: Border.all(color: _scoreColor(r.safetyScore).withOpacity(0.5)),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.shield, size: 14, color: _scoreColor(r.safetyScore)),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        '${r.safetyScore}% Safe',
-                                        style: TextStyle(
-                                          color: _scoreColor(r.safetyScore),
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Icon(Icons.route, size: 16, color: Colors.grey.shade600),
-                                const SizedBox(width: 4),
-                                Text(
-                                  '${r.distanceKm.toStringAsFixed(1)} km',
-                                  style: TextStyle(color: Colors.grey.shade700, fontWeight: FontWeight.w500),
-                                ),
-                                const SizedBox(width: 16),
-                                Icon(Icons.timer_outlined, size: 16, color: Colors.grey.shade600),
-                                const SizedBox(width: 4),
-                                Text(
-                                  '~${r.etaMin} mins',
-                                  style: TextStyle(color: Colors.grey.shade700, fontWeight: FontWeight.w500),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: Colors.grey.shade50,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.info_outline, size: 16, color: Colors.grey.shade600),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      r.notes,
-                                      style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            SizedBox(
-                              width: double.infinity,
-                              child: OutlinedButton.icon(
-                                onPressed: () async {
-                                  final uri = Uri.parse(r.link);
-                                  if (await canLaunchUrl(uri)) {
-                                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                                  }
-                                },
-                                icon: const Icon(Icons.map),
-                                label: const Text('Navigate in Google Maps'),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: Colors.blue.shade700,
-                                  side: BorderSide(color: Colors.blue.shade200),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+            )
+          : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline,
+                            color: AppColors.danger, size: 40),
+                        const SizedBox(height: 10),
+                        Text(_error!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: AppColors.ink)),
+                        const SizedBox(height: 14),
+                        OutlinedButton.icon(
+                          onPressed: _findRoutes,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Try again'),
                         ),
-                      ),
-                    );
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                  itemCount: _routes.length + 1,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (_, i) {
+                    if (i == _routes.length) {
+                      return const Text(
+                        'Safety score is an estimate based on police stations, hospitals and pharmacies near each route. Always stay alert and use main roads at night.',
+                        style: TextStyle(color: AppColors.muted, fontSize: 11.5),
+                      );
+                    }
+                    return _routeCard(i);
                   },
                 ),
+    );
+  }
+
+  Widget _routeCard(int i) {
+    final r = _routes[i];
+    final selected = i == _selected;
+    final hasScore = r.score >= 0;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () {
+        setState(() => _selected = i);
+        _fitSelected();
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected ? AppColors.primary : Colors.grey.shade200,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(r.label,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w800, fontSize: 16)),
+                ),
+                if (hasScore)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: _scoreColor(r.score).withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.shield,
+                            size: 14, color: _scoreColor(r.score)),
+                        const SizedBox(width: 4),
+                        Text('${r.score}% Safe',
+                            style: TextStyle(
+                                color: _scoreColor(r.score),
+                                fontWeight: FontWeight.w800,
+                                fontSize: 12)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.route, size: 16, color: AppColors.muted),
+                const SizedBox(width: 4),
+                Text('${r.distanceKm.toStringAsFixed(1)} km',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(width: 16),
+                const Icon(Icons.timer_outlined,
+                    size: 16, color: AppColors.muted),
+                const SizedBox(width: 4),
+                Text('${r.durationMin} min',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+              ],
+            ),
+            if (r.notes.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(r.notes,
+                  style: const TextStyle(color: AppColors.muted, fontSize: 12.5)),
+            ],
+            if (selected) ...[
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(minimumSize: const Size(88, 46)),
+                  onPressed: () => _navigate(r),
+                  icon: const Icon(Icons.navigation_rounded),
+                  label: const Text('Start in Google Maps'),
+                ),
               ),
+            ],
           ],
         ),
       ),
     );
   }
-}
-
-// 🔥 Missing class add panniyachu
-class _RouteOption {
-  final String name;
-  final double distanceKm;
-  final int etaMin;
-  final int safetyScore;
-  final String notes;
-  final String link;
-
-  _RouteOption({
-    required this.name,
-    required this.distanceKm,
-    required this.etaMin,
-    required this.safetyScore,
-    required this.notes,
-    required this.link,
-  });
 }
