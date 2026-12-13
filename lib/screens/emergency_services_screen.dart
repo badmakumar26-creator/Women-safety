@@ -9,6 +9,7 @@ import '../utils/alert_helper.dart';
 import '../utils/app_theme.dart';
 import '../utils/location_helper.dart';
 import '../utils/map_service.dart';
+import '../widgets/map_widgets.dart';
 
 class EmergencyServicesScreen extends StatefulWidget {
   const EmergencyServicesScreen({super.key});
@@ -18,7 +19,8 @@ class EmergencyServicesScreen extends StatefulWidget {
       _EmergencyServicesScreenState();
 }
 
-class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
+class _EmergencyServicesScreenState extends State<EmergencyServicesScreen>
+    with TickerProviderStateMixin {
   static const _filters = <String, String?>{
     'All': null,
     'Police': 'Police Station',
@@ -27,6 +29,7 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
   };
 
   final MapController _map = MapController();
+  late final MapAnimator _animator = MapAnimator(this, _map);
   bool _mapReady = false;
 
   bool _loading = true;
@@ -38,12 +41,19 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
   EmergencyPlace? _selected;
 
   @override
+  void dispose() {
+    _animator.dispose();
+    super.dispose();
+  }
+
+  @override
   void initState() {
     super.initState();
     _load();
   }
 
   Future<void> _load() async {
+    _mapReady = false;
     setState(() {
       _loading = true;
       _error = null;
@@ -58,7 +68,8 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
       for (final km in [5, 10, 20]) {
         _radiusKm = km;
         found = await MapService.fetchNearby(_me!, radiusMeters: km * 1000);
-        if (found.length >= 3) break;
+        // Widen the search until all three kinds of help are found.
+        if (found.map((p) => p.type).toSet().length == 3) break;
       }
       found.sort((a, b) => a.distanceKm.compareTo(b.distanceKm));
       if (mounted) setState(() => _places = found);
@@ -112,7 +123,7 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
     setState(() => _selected = p);
     if (moveMap && _mapReady) {
       try {
-        _map.move(LatLng(p.latitude, p.longitude), 16);
+        _animator.moveTo(LatLng(p.latitude, p.longitude), 16);
       } catch (_) {}
     }
   }
@@ -271,6 +282,7 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
                     ],
                   ),
                 ),
+                _nearestRow(),
                 SizedBox(
                   height: 44,
                   child: ListView(
@@ -327,6 +339,40 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
     );
   }
 
+  /// One tap to the closest police, hospital and pharmacy.
+  Widget _nearestRow() {
+    const types = ['Police Station', 'Hospital', 'Pharmacy'];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Row(
+        children: [
+          for (final t in types)
+            for (final p in _places.where((p) => p.type == t).take(1))
+              Expanded(
+                child: Card(
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () => _select(p),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Column(
+                        children: [
+                          Icon(_iconFor(t), color: _colorFor(t)),
+                          Text('${p.distanceKm.toStringAsFixed(1)} km',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w800)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMap(List<EmergencyPlace> list) {
     final markers = <Marker>[
       for (final p in list)
@@ -349,19 +395,7 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
             ),
           ),
         ),
-      Marker(
-        point: _me!,
-        width: 26,
-        height: 26,
-        child: Container(
-          decoration: BoxDecoration(
-            color: AppColors.info,
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white, width: 3.5),
-            boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 8)],
-          ),
-        ),
-      ),
+      Marker(point: _me!, width: 60, height: 60, child: const PulseDot()),
     ];
 
     return Stack(
@@ -369,15 +403,13 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
         FlutterMap(
           mapController: _map,
           options: MapOptions(
+            interactionOptions: kMapInteraction,
             initialCenter: _me!,
             initialZoom: _radiusKm <= 5 ? 13.5 : (_radiusKm <= 10 ? 12.5 : 11.5),
             onMapReady: () => _mapReady = true,
           ),
           children: [
-            TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'com.womensafety.app',
-            ),
+            osmTiles(),
             MarkerLayer(markers: markers),
           ],
         ),
@@ -391,7 +423,7 @@ class _EmergencyServicesScreenState extends State<EmergencyServicesScreen> {
             onPressed: () {
               if (_mapReady) {
                 try {
-                  _map.move(_me!, 14);
+                  _animator.moveTo(_me!, 14);
                 } catch (_) {}
               }
             },

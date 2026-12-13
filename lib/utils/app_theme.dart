@@ -4,11 +4,11 @@ import 'package:flutter/services.dart';
 
 /// Central place for all colors / shadows / the app ThemeData.
 class AppColors {
-  static const primary = Color(0xFFD81B60);
-  static const primaryDark = Color(0xFF880E4F);
-  static const primaryLight = Color(0xFFFCE4EC);
-  static const bg = Color(0xFFF8F4F7);
-  static const ink = Color(0xFF2A1A24);
+  static const primary = Color(0xFFB0246B);
+  static const primaryDark = Color(0xFF3D1147);
+  static const primaryLight = Color(0xFFF6E6F1);
+  static const bg = Color(0xFFF7F5F9);
+  static const ink = Color(0xFF21121F);
   static const muted = Color(0xFF7A6B74);
   static const danger = Color(0xFFE53935);
   static const success = Color(0xFF2E9E5B);
@@ -18,7 +18,7 @@ class AppColors {
   static const gradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFFEC407A), Color(0xFFD81B60), Color(0xFF880E4F)],
+    colors: [Color(0xFFC43A7C), Color(0xFFB0246B), Color(0xFF3D1147)],
   );
 
   static const dangerGradient = LinearGradient(

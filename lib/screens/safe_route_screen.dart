@@ -9,6 +9,7 @@ import '../models/models.dart';
 import '../utils/app_theme.dart';
 import '../utils/location_helper.dart';
 import '../utils/map_service.dart';
+import '../widgets/map_widgets.dart';
 
 class SafeRouteScreen extends StatefulWidget {
   const SafeRouteScreen({super.key});
@@ -17,7 +18,8 @@ class SafeRouteScreen extends StatefulWidget {
   State<SafeRouteScreen> createState() => _SafeRouteScreenState();
 }
 
-class _SafeRouteScreenState extends State<SafeRouteScreen> {
+class _SafeRouteScreenState extends State<SafeRouteScreen>
+    with TickerProviderStateMixin {
   static const _myLocationText = 'Your current location';
 
   final _srcCtrl = TextEditingController();
@@ -25,6 +27,7 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
   final _srcFocus = FocusNode();
   final _dstFocus = FocusNode();
   final MapController _map = MapController();
+  late final MapAnimator _animator = MapAnimator(this, _map);
   bool _mapReady = false;
 
   LatLng? _src, _dst, _me;
@@ -51,6 +54,7 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _animator.dispose();
     _srcCtrl.dispose();
     _dstCtrl.dispose();
     _srcFocus.dispose();
@@ -93,7 +97,7 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
   void _moveMap(LatLng p, double zoom) {
     if (!_mapReady) return;
     try {
-      _map.move(p, zoom);
+      _animator.moveTo(p, zoom);
     } catch (_) {}
   }
 
@@ -187,11 +191,13 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
     if (_src != null && _dst != null) _findRoutes();
   }
 
-  Future<LatLng?> _resolve(String text) async {
-    final q = text.trim();
-    if (q.isEmpty) return null;
-    final r = await MapService.searchPlaces(q, near: _me);
-    return r.isEmpty ? null : r.first.point;
+  /// Long-press on the map to choose an exact destination.
+  void _pinDestination(LatLng p) {
+    _dstCtrl.text = 'Pinned on map';
+    _dst = p;
+    _clearSuggestions();
+    setState(() {});
+    if (_src != null) _findRoutes();
   }
 
   // ---------------------------------------------------------------------------
@@ -207,16 +213,12 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
     });
 
     try {
+      if (_srcCtrl.text.trim().isEmpty) _src ??= _me;
       if (_src == null) {
-        _src = _srcCtrl.text.trim().isEmpty ? _me : await _resolve(_srcCtrl.text);
-      }
-      _dst ??= await _resolve(_dstCtrl.text);
-
-      if (_src == null) {
-        throw Exception('Could not find the starting point. Pick one from the suggestions.');
+        throw Exception('Choose the starting point from the list.');
       }
       if (_dst == null) {
-        throw Exception('Please choose a destination from the suggestions.');
+        throw Exception('Choose the destination from the list, or long-press it on the map.');
       }
 
       final routes = await MapService.getRoutes(_src!, _dst!);
@@ -250,7 +252,9 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
       }
       int alt = 1;
       for (int i = 0; i < routes.length; i++) {
-        if (scanned && i == 0) {
+        if (routes.length == 1) {
+          routes[i].label = 'Only route found';
+        } else if (scanned && i == 0) {
           routes[i].label = fastest == 0 ? 'Safest & Fastest' : 'Safest Route';
         } else if (i == fastest) {
           routes[i].label = 'Fastest Route';
@@ -281,8 +285,14 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
 
   Future<void> _navigate(RouteResult r) async {
     if (_src == null || _dst == null) return;
+    // Pass 3 points of the chosen route so Google Maps does not pick another.
+    final via = [1, 2, 3].map((q) {
+      final p = r.points[(r.points.length - 1) * q ~/ 4];
+      return [p.latitude, p.longitude];
+    }).toList();
     final uri = Uri.parse(LocationHelper.directionsLink(
-        _src!.latitude, _src!.longitude, _dst!.latitude, _dst!.longitude));
+        _src!.latitude, _src!.longitude, _dst!.latitude, _dst!.longitude,
+        via: via));
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     }
@@ -350,7 +360,7 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
                     _onChanged(v, false);
                   },
                   onSubmitted: (_) {
-                    if (_dstCtrl.text.trim().isNotEmpty) _findRoutes();
+                    if (_dst != null) _findRoutes();
                   },
                   decoration: InputDecoration(
                     hintText: 'Where do you want to go safely?',
@@ -491,20 +501,9 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
     final markers = <Marker>[];
     if (_me != null) {
       markers.add(Marker(
-        point: _me!,
-        width: 24,
-        height: 24,
-        child: Container(
-          decoration: BoxDecoration(
-            color: AppColors.info,
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white, width: 3),
-            boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 6)],
-          ),
-        ),
-      ));
+          point: _me!, width: 60, height: 60, child: const PulseDot()));
     }
-    if (_routes.isNotEmpty && _dst != null) {
+    if (_dst != null) {
       markers.add(Marker(
         point: _dst!,
         width: 44,
@@ -517,6 +516,8 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
     return FlutterMap(
       mapController: _map,
       options: MapOptions(
+        interactionOptions: kMapInteraction,
+        onLongPress: (_, p) => _pinDestination(p),
         initialCenter: center,
         initialZoom: _me != null ? 14.5 : 4,
         onMapReady: () {
@@ -525,10 +526,7 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
         },
       ),
       children: [
-        TileLayer(
-          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-          userAgentPackageName: 'com.womensafety.app',
-        ),
+        osmTiles(),
         PolylineLayer(polylines: polylines),
         MarkerLayer(markers: markers),
       ],
@@ -643,7 +641,7 @@ class _SafeRouteScreenState extends State<SafeRouteScreen> {
                         Icon(Icons.shield,
                             size: 14, color: _scoreColor(r.score)),
                         const SizedBox(width: 4),
-                        Text('${r.score}% Safe',
+                        Text('Safety ${r.score}/100',
                             style: TextStyle(
                                 color: _scoreColor(r.score),
                                 fontWeight: FontWeight.w800,

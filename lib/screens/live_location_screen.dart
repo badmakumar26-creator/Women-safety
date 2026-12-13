@@ -1,10 +1,14 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../utils/app_theme.dart';
 import '../utils/location_helper.dart';
+import '../widgets/map_widgets.dart';
 
 class LiveLocationScreen extends StatefulWidget {
   const LiveLocationScreen({super.key});
@@ -13,231 +17,194 @@ class LiveLocationScreen extends StatefulWidget {
   State<LiveLocationScreen> createState() => _LiveLocationScreenState();
 }
 
-class _LiveLocationScreenState extends State<LiveLocationScreen> {
-  GoogleMapController? _mapController;
-  StreamSubscription<Position>? _positionStream;
+class _LiveLocationScreenState extends State<LiveLocationScreen>
+    with TickerProviderStateMixin {
+  final MapController _map = MapController();
+  late final MapAnimator _animator = MapAnimator(this, _map);
+  StreamSubscription<Position>? _sub;
 
-  // Lag Fix: setState thookitu ValueNotifier use pandrom
-  final ValueNotifier<Position?> _positionNotifier = ValueNotifier<Position?>(null);
-  Position? _lastCameraPosition;
-  bool _sharing = false;
+  // Only the marker and card rebuild on GPS updates, not the whole map.
+  final ValueNotifier<Position?> _pos = ValueNotifier(null);
+  bool _mapReady = false;
+  bool _follow = true;
   String? _error;
-  bool _initialLoaded = false;
 
   @override
   void initState() {
     super.initState();
-    _checkLocationAndStart();
+    _start();
   }
 
-  Future<void> _checkLocationAndStart() async {
-    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-
-    if (!serviceEnabled) {
-      if (mounted) {
-        showDialog(
-          context: context,
-          barrierDismissible: false,
-          builder: (context) => AlertDialog(
-            title: const Text('Turn on Location'),
-            content: const Text('Please enable location services (GPS) to view and share your live location.'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                onPressed: () async {
-                  Navigator.pop(context);
-                  await Geolocator.openLocationSettings();
-                  Future.delayed(const Duration(seconds: 2), () {
-                    _checkLocationAndStart();
-                  });
-                },
-                child: const Text('Turn On'),
-              ),
-            ],
-          ),
-        );
-      }
-      return;
-    }
-
-    _startTracking();
-  }
-
-  Future<void> _startTracking() async {
+  Future<void> _start() async {
+    setState(() => _error = null);
     try {
-      final initial = await LocationHelper.getCurrentLocation();
-      if (mounted) {
-        _positionNotifier.value = initial;
-        _lastCameraPosition = initial;
-        setState(() {
-          _initialLoaded = true;
-        });
-      }
-
-      _positionStream = LocationHelper.watchLocation().listen((pos) {
-        if (mounted) {
-          _positionNotifier.value = pos;
-
-          if (_lastCameraPosition != null) {
-            double distance = Geolocator.distanceBetween(
-              _lastCameraPosition!.latitude,
-              _lastCameraPosition!.longitude,
-              pos.latitude,
-              pos.longitude,
-            );
-
-            // 20 meters move aana mattum thaan smooth-a camera move aagum
-            if (distance > 20) {
-              _mapController?.animateCamera(
-                CameraUpdate.newLatLng(LatLng(pos.latitude, pos.longitude)),
-              );
-              _lastCameraPosition = pos;
-            }
-          }
-        }
+      await LocationHelper.ensureReady();
+      // 1. Show the map at once with the last saved fix.
+      final last = await LocationHelper.lastKnown();
+      if (!mounted) return;
+      if (last != null) _update(last);
+      // 2. Then listen for live updates.
+      await _sub?.cancel();
+      _sub = LocationHelper.watchLocation().listen(_update, onError: (_) {
+        if (mounted) setState(() => _error = 'Location signal lost.');
       });
+      if (_pos.value == null) {
+        final now = await LocationHelper.getCurrentLocation();
+        if (mounted) _update(now);
+      }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) {
+        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+      }
     }
+  }
+
+  void _update(Position p) {
+    if (!mounted) return;
+    final first = _pos.value == null;
+    // Ignore weak GPS jumps once we already have a fix.
+    if (!first && p.accuracy > 60) return;
+    _pos.value = p;
+    if (first) {
+      setState(() {});
+    } else if (_follow && _mapReady) {
+      _animator.moveTo(LatLng(p.latitude, p.longitude), _map.camera.zoom);
+    }
+  }
+
+  Future<void> _share() async {
+    final p = _pos.value;
+    if (p == null) return;
+    final link = LocationHelper.googleMapsLink(p.latitude, p.longitude);
+    final uri = Uri(
+      scheme: 'sms',
+      queryParameters: {'body': 'Emergency! My location right now: $link'},
+    );
+    if (await canLaunchUrl(uri)) await launchUrl(uri);
   }
 
   @override
   void dispose() {
-    _positionStream?.cancel();
-    _positionNotifier.dispose();
-    _mapController?.dispose();
+    _sub?.cancel();
+    _animator.dispose();
+    _pos.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = _pos.value;
     return Scaffold(
       appBar: AppBar(title: const Text('Live Location')),
-      body: _error != null
-          ? Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.red)),
-        ),
-      )
-          : !_initialLoaded || _positionNotifier.value == null
-          ? const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 16),
-            Text('Fetching your precise location...'),
-          ],
-        ),
-      )
-          : Column(
-        children: [
-          // 👇 FIX: GoogleMap-a Expanded (Flex) panni full space eduka vechachu
-          Expanded(
-            child: GoogleMap(
-              initialCameraPosition: CameraPosition(
-                target: LatLng(
-                  _positionNotifier.value!.latitude,
-                  _positionNotifier.value!.longitude,
-                ),
-                zoom: 16.5,
-              ),
-              onMapCreated: (c) => _mapController = c,
-              myLocationEnabled: true,
-              myLocationButtonEnabled: true,
-              zoomControlsEnabled: false,
-              compassEnabled: true,
-              mapType: MapType.normal,
-            ),
-          ),
-
-          // 👇 FIX: Keezha Share Card-a thaniya vechachu (Map-a maraikathu)
-          ValueListenableBuilder<Position?>(
-            valueListenable: _positionNotifier,
-            builder: (context, pos, child) {
-              if (pos == null) return const SizedBox.shrink();
-              return Container(
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.1),
-                      blurRadius: 10,
-                      offset: const Offset(0, -5),
-                    )
-                  ],
-                ),
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.location_on, color: Color(0xFFD81B60), size: 30),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            'Lat: ${pos.latitude.toStringAsFixed(5)}\n'
-                                'Lng: ${pos.longitude.toStringAsFixed(5)}',
-                            style: TextStyle(
-                                fontSize: 15,
-                                color: Colors.grey.shade800,
-                                fontWeight: FontWeight.w500
-                            ),
-                          ),
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 500),
+        child: p != null
+            ? _mapView(p)
+            : Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_error == null) ...const [
+                        SizedBox(width: 80, height: 80, child: PulseDot()),
+                        SizedBox(height: 12),
+                        Text('Finding your location…'),
+                      ] else ...[
+                        Text(_error!, textAlign: TextAlign.center),
+                        const SizedBox(height: 16),
+                        ElevatedButton(
+                            onPressed: _start, child: const Text('Try again')),
+                        TextButton(
+                          onPressed: Geolocator.openLocationSettings,
+                          child: const Text('Open location settings'),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 50,
-                      child: ElevatedButton.icon(
-                        icon: const Icon(Icons.share, color: Colors.white),
-                        label: Text(
-                          _sharing ? 'Opening SMS...' : 'Share Live Location',
-                          style: const TextStyle(fontSize: 16, color: Colors.white, fontWeight: FontWeight.bold),
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFD81B60),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: _sharing
-                            ? null
-                            : () async {
-                          final link = LocationHelper.googleMapsLink(
-                            pos.latitude,
-                            pos.longitude,
-                          );
-                          final uri = Uri(
-                            scheme: 'sms',
-                            queryParameters: {
-                              'body': 'Emergency! Please track my live location here: $link'
-                            },
-                          );
-                          if (await canLaunchUrl(uri)) {
-                            setState(() => _sharing = true);
-                            await launchUrl(uri);
-                            setState(() => _sharing = false);
-                          }
-                        },
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              );
-            },
-          ),
-        ],
+              ),
       ),
+    );
+  }
+
+  Widget _mapView(Position first) {
+    return Column(
+      children: [
+        Expanded(
+          child: Stack(
+            children: [
+              FlutterMap(
+                mapController: _map,
+                options: MapOptions(
+                  initialCenter: LatLng(first.latitude, first.longitude),
+                  initialZoom: 16.5,
+                  interactionOptions: kMapInteraction,
+                  onMapReady: () => _mapReady = true,
+                  onPositionChanged: (_, byUser) {
+                    if (byUser && _follow) setState(() => _follow = false);
+                  },
+                ),
+                children: [
+                  osmTiles(),
+                  ValueListenableBuilder<Position?>(
+                    valueListenable: _pos,
+                    builder: (_, p, __) => MarkerLayer(markers: [
+                      Marker(
+                        point: LatLng(p!.latitude, p.longitude),
+                        width: 60,
+                        height: 60,
+                        child: const PulseDot(),
+                      ),
+                    ]),
+                  ),
+                ],
+              ),
+              Positioned(
+                right: 16,
+                bottom: 16,
+                child: FloatingActionButton(
+                  backgroundColor: Colors.white,
+                  foregroundColor: _follow ? AppColors.info : AppColors.muted,
+                  onPressed: () {
+                    setState(() => _follow = true);
+                    final p = _pos.value!;
+                    _animator.moveTo(LatLng(p.latitude, p.longitude), 16.5);
+                  },
+                  child: const Icon(Icons.my_location),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ValueListenableBuilder<Position?>(
+                  valueListenable: _pos,
+                  builder: (_, p, __) => Text(
+                    'Accurate to about ${p!.accuracy.round()} m',
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: _share,
+                    icon: const Icon(Icons.share),
+                    label: const Text('Share my location'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

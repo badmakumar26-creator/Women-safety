@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../utils/app_state.dart';
@@ -14,13 +15,14 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _emailCtrl = TextEditingController();
+  final _idCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
+  bool _useMobile = true;
   bool _loading = false;
 
   @override
   void dispose() {
-    _emailCtrl.dispose();
+    _idCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
   }
@@ -29,40 +31,82 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!_formKey.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
     setState(() => _loading = true);
-    final error = await context
-        .read<AppState>()
-        .login(_emailCtrl.text.trim(), _passCtrl.text);
+    final state = context.read<AppState>();
+    final error = await state.login(_idCtrl.text.trim(), _passCtrl.text);
     if (!mounted) return;
-    setState(() => _loading = false);
-
     if (error != null) {
+      setState(() => _loading = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
-    } else {
-      final isAdmin = context.read<AppState>().currentUser?.isAdmin ?? false;
-      Navigator.pushReplacementNamed(context, isAdmin ? '/admin' : '/home');
+      return;
     }
+    final isAdmin = state.currentUser?.isAdmin ?? false;
+    final guide = !isAdmin && await state.needsGuide();
+    if (!mounted) return;
+    Navigator.pushReplacementNamed(
+        context, isAdmin ? '/admin' : (guide ? '/guide' : '/home'));
   }
 
   @override
   Widget build(BuildContext context) {
     return AuthLayout(
-      title: 'Welcome Back',
-      subtitle: 'Login to keep yourself safe',
+      title: 'Welcome back',
+      subtitle: 'Login to stay protected',
       child: Form(
         key: _formKey,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TextFormField(
-              controller: _emailCtrl,
-              keyboardType: TextInputType.emailAddress,
-              textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                labelText: 'Email',
-                prefixIcon: Icon(Icons.email_outlined),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(
+                      value: true,
+                      label: Text('Mobile'),
+                      icon: Icon(Icons.phone_iphone)),
+                  ButtonSegment(
+                      value: false,
+                      label: Text('Email'),
+                      icon: Icon(Icons.email_outlined)),
+                ],
+                selected: {_useMobile},
+                showSelectedIcon: false,
+                onSelectionChanged: (s) => setState(() {
+                  _useMobile = s.first;
+                  _idCtrl.clear();
+                  _formKey.currentState?.reset();
+                }),
               ),
-              validator: (v) =>
-                  (v == null || !v.contains('@')) ? 'Enter a valid email' : null,
+            ),
+            const SizedBox(height: 20),
+            TextFormField(
+              key: ValueKey(_useMobile),
+              controller: _idCtrl,
+              keyboardType: _useMobile
+                  ? TextInputType.phone
+                  : TextInputType.emailAddress,
+              inputFormatters: _useMobile
+                  ? [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(10),
+                    ]
+                  : null,
+              textInputAction: TextInputAction.next,
+              decoration: InputDecoration(
+                labelText: _useMobile ? 'Mobile number' : 'Email',
+                prefixText: _useMobile ? '+91 ' : null,
+                prefixIcon:
+                    Icon(_useMobile ? Icons.phone_iphone : Icons.email_outlined),
+              ),
+              validator: (v) {
+                if (_useMobile) {
+                  return (v?.length == 10)
+                      ? null
+                      : 'Enter a 10 digit mobile number';
+                }
+                return (v != null && v.contains('@'))
+                    ? null
+                    : 'Enter a valid email';
+              },
             ),
             const SizedBox(height: 16),
             PasswordField(
@@ -91,12 +135,11 @@ class _LoginScreenState extends State<LoginScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Text("Don't have an account?",
+                const Text('New here?',
                     style: TextStyle(color: AppColors.muted)),
                 TextButton(
                   onPressed: () => Navigator.pushNamed(context, '/register'),
-                  child: const Text('Sign up',
-                      style: TextStyle(fontWeight: FontWeight.w700)),
+                  child: const Text('Create account'),
                 ),
               ],
             ),

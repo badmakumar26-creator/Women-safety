@@ -14,6 +14,7 @@ import 'screens/sos_screen.dart';
 import 'screens/emergency_services_screen.dart';
 import 'screens/contacts_screen.dart';
 import 'screens/admin_screen.dart';
+import 'screens/guide_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -64,6 +65,7 @@ class WomenSafetyApp extends StatelessWidget {
           '/login': (context) => const LoginScreen(),
           '/register': (context) => const RegisterScreen(),
           '/home': (context) => const HomeScreen(),
+          '/guide': (context) => const GuideScreen(),
           '/safe-route': (context) => const SafeRouteScreen(),
           '/live-location': (context) => const LiveLocationScreen(),
           '/sos': (context) => const SosScreen(),

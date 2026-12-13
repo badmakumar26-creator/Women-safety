@@ -55,20 +55,31 @@ class MapService {
   // ---------------------------------------------------------------------------
   static Future<List<PlaceSuggestion>> searchPlaces(String query,
       {LatLng? near}) async {
+    var out = <PlaceSuggestion>[];
     try {
-      final r = await _photon(query, near);
-      if (r.isNotEmpty) return r;
+      out = await _photon(query, near);
     } catch (_) {}
-    try {
-      return await _nominatim(query, near);
-    } catch (_) {
-      return [];
+    // Few matches? Ask the second source too and merge, without duplicates.
+    if (out.length < 4) {
+      try {
+        for (final s in await _nominatim(query, near)) {
+          if (!out.any((o) => _dist.distance(o.point, s.point) < 150)) {
+            out.add(s);
+          }
+        }
+      } catch (_) {}
     }
+    return out;
   }
 
   static Future<List<PlaceSuggestion>> _photon(
       String query, LatLng? near) async {
-    final params = <String, String>{'q': query, 'limit': '7'};
+    // bbox keeps results inside India; lat/lon ranks closer places higher.
+    final params = <String, String>{
+      'q': query,
+      'limit': '8',
+      'bbox': '68.1,6.5,97.4,35.7',
+    };
     if (near != null) {
       params['lat'] = near.latitude.toString();
       params['lon'] = near.longitude.toString();
@@ -120,6 +131,7 @@ class MapService {
       'q': query,
       'format': 'jsonv2',
       'limit': '7',
+      'countrycodes': 'in',
     };
     if (near != null) {
       params['viewbox'] =
@@ -186,7 +198,7 @@ class MapService {
     return _overpass(
       '(around:$radiusMeters,${center.latitude},${center.longitude})',
       origin: center,
-      limit: 200,
+      limit: 2000,
     );
   }
 
@@ -211,9 +223,10 @@ class MapService {
   }
 
   static Future<List<EmergencyPlace>> _overpass(String area,
-      {LatLng? origin, int limit = 200}) async {
+      {LatLng? origin, int limit = 2000}) async {
     final query = '[out:json][timeout:25];'
-        'nwr["amenity"~"police|hospital|clinic|pharmacy"]$area;'
+        '(nwr["amenity"~"^(police|hospital|clinic|pharmacy)\$"]$area;'
+        'nwr["shop"="chemist"]$area;);'
         'out center tags $limit;';
 
     for (final url in _overpassUrls) {
@@ -241,7 +254,8 @@ class MapService {
       final lon = (e['lon'] ?? e['center']?['lon']) as num?;
       if (lat == null || lon == null) continue;
 
-      final amenity = tags['amenity']?.toString() ?? '';
+      var amenity = tags['amenity']?.toString() ?? '';
+      if (tags['shop'] == 'chemist') amenity = 'pharmacy';
       String type;
       switch (amenity) {
         case 'police':
@@ -262,6 +276,13 @@ class MapService {
         phone = phone.split(';').first.replaceAll(RegExp(r'[^\d+]'), '');
         if (phone.length < 3) phone = null;
       }
+
+      // The same building is often mapped twice.
+      if (out.any((o) =>
+          o.name == name &&
+          _dist.distance(LatLng(o.latitude, o.longitude),
+                  LatLng(lat.toDouble(), lon.toDouble())) <
+              60)) continue;
 
       out.add(EmergencyPlace(
         name: name,

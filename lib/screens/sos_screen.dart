@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flutter_phone_direct_caller/flutter_phone_direct_caller.dart';
@@ -31,7 +32,6 @@ class _SosScreenState extends State<SosScreen>
 
   bool _sending = false;
   String? _statusMessage;
-  Position? _lastPosition;
 
   Future<void> _triggerSos() async {
     final appState = context.read<AppState>();
@@ -86,12 +86,17 @@ class _SosScreenState extends State<SosScreen>
     try {
       setState(() => _statusMessage = 'Getting your live location...');
 
-      final position = await LocationHelper.getCurrentLocation();
-      _lastPosition = position;
+      Position? position;
+      try {
+        position = await LocationHelper.getCurrentLocation();
+      } catch (_) {}
 
       // "Help me" nu explicit ah theliva thevaiyana message
       final String userName = appState.currentUser?.name ?? 'I am';
-      final message = "HELP ME! $userName in an emergency. Please track my live location here: https://maps.google.com/?q=${position.latitude},${position.longitude}";
+      final String where = position == null
+          ? 'Location not available, please call me.'
+          : 'Please track my live location here: https://maps.google.com/?q=${position.latitude},${position.longitude}';
+      final message = "HELP ME! $userName in an emergency. $where";
 
       setState(() => _statusMessage = 'Sending "Help Me" alert to others...');
 
@@ -108,12 +113,15 @@ class _SosScreenState extends State<SosScreen>
         await AlertHelper.sendViaSmsApp(smsContacts, message);
       }
 
-      appState.logSos(SosAlertLog(
+      if (position != null) {
+        appState.logSos(SosAlertLog(
         userName: appState.currentUser?.name ?? 'Unknown',
         time: DateTime.now(),
         latitude: position.latitude,
         longitude: position.longitude,
-      ));
+        ));
+      }
+      if (!mounted) return;
 
       setState(() => _statusMessage =
       '✅ Call initiated & "Help Me" SMS sent to remaining contact(s).');
@@ -121,7 +129,7 @@ class _SosScreenState extends State<SosScreen>
     } catch (e) {
       setState(() => _statusMessage = 'Call started, but SMS error: ${e.toString()}');
     } finally {
-      setState(() => _sending = false);
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -137,7 +145,7 @@ class _SosScreenState extends State<SosScreen>
             width: size,
             height: size,
             decoration: const BoxDecoration(
-                shape: BoxShape.circle, color: AppColors.danger),
+                shape: BoxShape.circle, color: Colors.white),
           ),
         );
       },
@@ -147,7 +155,14 @@ class _SosScreenState extends State<SosScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Emergency SOS')),
+      backgroundColor: const Color(0xFF5C0712),
+      appBar: AppBar(
+        title: const Text('Emergency SOS',
+            style: TextStyle(color: Colors.white)),
+        backgroundColor: Colors.transparent,
+        foregroundColor: Colors.white,
+        systemOverlayStyle: SystemUiOverlayStyle.light,
+      ),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
@@ -243,8 +258,8 @@ class _SosScreenState extends State<SosScreen>
                 width: double.infinity,
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.danger,
-                    side: const BorderSide(color: AppColors.danger, width: 1.4),
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white, width: 1.6),
                   ),
                   onPressed: () async {
                     if (await Permission.phone.request().isGranted) {
@@ -259,6 +274,10 @@ class _SosScreenState extends State<SosScreen>
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white54),
+                  ),
                   onPressed: () => Navigator.pushNamed(context, '/contacts'),
                   icon: const Icon(Icons.contacts),
                   label: const Text('Manage Emergency Contacts'),

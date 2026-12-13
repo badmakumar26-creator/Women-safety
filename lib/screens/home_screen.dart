@@ -16,7 +16,7 @@ class HomeScreen extends StatelessWidget {
 
     final modules = [
       _ModuleItem('Safe Route', Icons.alt_route_rounded, '/safe-route',
-          'Safest path to your destination', const Color(0xFFD81B60)),
+          'Safest path to your destination', const Color(0xFFB0246B)),
       _ModuleItem('Live Location', Icons.my_location_rounded, '/live-location',
           'Share your real-time location', AppColors.info),
       _ModuleItem('Nearby Help', Icons.local_hospital_rounded,
@@ -74,6 +74,11 @@ class HomeScreen extends StatelessWidget {
                           ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: 'How to use',
+                      icon: const Icon(Icons.help_outline, color: Colors.white),
+                      onPressed: () => Navigator.pushNamed(context, '/guide'),
                     ),
                     IconButton(
                       tooltip: 'Logout',
@@ -139,14 +144,7 @@ class HomeScreen extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(width: 12),
-                            Container(
-                              height: 64,
-                              width: 64,
-                              decoration: const BoxDecoration(
-                                  color: Colors.white, shape: BoxShape.circle),
-                              child: const Icon(Icons.sos_rounded,
-                                  color: AppColors.danger, size: 36),
-                            ),
+                            const _SosBeacon(),
                           ],
                         ),
                       ),
@@ -254,6 +252,56 @@ class _ModuleCard extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Pulsing SOS circle so the emergency button stands out.
+class _SosBeacon extends StatefulWidget {
+  const _SosBeacon();
+  @override
+  State<_SosBeacon> createState() => _SosBeaconState();
+}
+
+class _SosBeaconState extends State<_SosBeacon>
+    with SingleTickerProviderStateMixin {
+  late final _c = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 1600))
+    ..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 92,
+      height: 92,
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (_, child) => Stack(
+          alignment: Alignment.center,
+          children: [
+            Container(
+              width: 68 + 24 * _c.value,
+              height: 68 + 24 * _c.value,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white.withOpacity(0.45 * (1 - _c.value)),
+              ),
+            ),
+            child!,
+          ],
+        ),
+        child: const CircleAvatar(
+          radius: 34,
+          backgroundColor: Colors.white,
+          child: Icon(Icons.sos_rounded, color: AppColors.danger, size: 38),
         ),
       ),
     );

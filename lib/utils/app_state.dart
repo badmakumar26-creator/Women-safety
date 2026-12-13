@@ -49,21 +49,43 @@ class AppState extends ChangeNotifier {
     if (users.any((u) => u.email == user.email)) {
       return 'An account with this email already exists.';
     }
+    if (users.any((u) => _digits(u.phone) == _digits(user.phone))) {
+      return 'An account with this mobile number already exists.';
+    }
     users.add(user);
     await _saveUsers(users);
     return null; // success
   }
 
-  Future<String?> login(String email, String password) async {
+  /// Last 10 digits, so "+91 98765 43210" and "9876543210" match.
+  String _digits(String phone) {
+    final d = phone.replaceAll(RegExp(r'\D'), '');
+    return d.length > 10 ? d.substring(d.length - 10) : d;
+  }
+
+  Future<bool> needsGuide() async {
+    final prefs = await SharedPreferences.getInstance();
+    return !(prefs.getBool('guide_seen_${currentUser?.email}') ?? false);
+  }
+
+  Future<void> markGuideSeen() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('guide_seen_${currentUser?.email}', true);
+  }
+
+  /// [id] can be an email or a mobile number.
+  Future<String?> login(String id, String password) async {
     final users = await _loadUsers();
-    final match = users.where((u) => u.email == email);
-    if (match.isEmpty) return 'No account found for this email.';
+    final match = users.where((u) => id.contains('@')
+        ? u.email.toLowerCase() == id.toLowerCase()
+        : _digits(u.phone) == _digits(id));
+    if (match.isEmpty) return 'No account found. Please sign up first.';
     final user = match.first;
     if (user.password != password) return 'Incorrect password.';
 
     currentUser = user;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_loggedInKey, email);
+    await prefs.setString(_loggedInKey, user.email);
     await _loadContacts();
     notifyListeners();
     return null; // success

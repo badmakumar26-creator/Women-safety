@@ -57,10 +57,12 @@ class _SplashScreenState extends State<SplashScreen>
       Future.delayed(const Duration(milliseconds: 3200)),
     ]);
 
+    final guide =
+        appState.currentUser != null && await appState.needsGuide();
     if (!mounted) return;
     Navigator.pushReplacementNamed(
       context,
-      appState.currentUser != null ? '/home' : '/login',
+      appState.currentUser == null ? '/login' : (guide ? '/guide' : '/home'),
     );
   }
 
